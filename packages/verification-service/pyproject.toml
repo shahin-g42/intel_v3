@@ -1,0 +1,21 @@
+[project]
+name = "intel-v3-verification-service"
+version = "3.0.0"
+description = "Intel V3 — Claim verification + calibration"
+requires-python = ">=3.12"
+dependencies = [
+    "intel-v3-intel-core",
+    "fastapi>=0.116.0",
+    "uvicorn>=0.35.0",
+    "celery>=5.5.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/verification_service"]
+
+[tool.uv.sources]
+intel-v3-intel-core = { workspace = true }

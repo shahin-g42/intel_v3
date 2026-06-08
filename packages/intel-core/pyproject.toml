@@ -1,0 +1,28 @@
+[project]
+name = "intel-v3-intel-core"
+version = "3.0.0"
+description = "Intel V3 — Shared models, settings, clients, toolkits, memory"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic-settings>=2.8.0",
+    "pydantic>=2.11.0",
+    "motor>=3.7.0",
+    "redis>=5.3.0",
+    "confluent-kafka>=2.8.0",
+    "qdrant-client>=1.14.0",
+    "httpx>=0.28.0",
+    "boto3>=1.37.0",
+    "orjson>=3.10.0",
+    "opentelemetry-api>=1.33.0",
+    "opentelemetry-sdk>=1.33.0",
+    "structlog>=25.1.0",
+    "tenacity>=9.1.0",
+    "falkordb>=1.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/intel_core"]

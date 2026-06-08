@@ -1,0 +1,27 @@
+{
+  "name": "@intel-v3/user",
+  "version": "3.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 3401",
+    "build": "next build",
+    "start": "next start --port 3401",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "next": "^16.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "@copilotkit/react-core": "^1.0.0",
+    "@copilotkit/react-ui": "^1.0.0",
+    "react-markdown": "^10.0.0",
+    "zustand": "^5.0.0",
+    "@intel-v3/ui": "workspace:*",
+    "@intel-v3/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "@types/react": "^19.0.0",
+    "tailwindcss": "^4.0.0"
+  }
+}

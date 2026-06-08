@@ -1,0 +1,19 @@
+[project]
+name = "intel-v3-agentic-core"
+version = "3.0.0"
+description = "Intel V3 — Agent factory with Hermes self-evolution, Agno assembly"
+requires-python = ">=3.12"
+dependencies = [
+    "intel-v3-intel-core",
+    "agno[all]>=1.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentic_core"]
+
+[tool.uv.sources]
+intel-v3-intel-core = { workspace = true }

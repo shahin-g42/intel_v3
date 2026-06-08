@@ -1,0 +1,103 @@
+[project]
+name = "intel-v3"
+version = "3.0.0"
+description = "Intel V3 — Super Intelligence Platform"
+requires-python = ">=3.12"
+readme = "README.md"
+dependencies = [
+    "intel-v3-intel-core",
+    "intel-v3-agentic-core",
+    "intel-v3-topic-manager",
+    "intel-v3-exploration-swarm",
+    "intel-v3-knowledge-enhancer",
+    "intel-v3-vectorization-service",
+    "intel-v3-graph-builder",
+    "intel-v3-verification-service",
+    "intel-v3-pipeline-orchestrator",
+    "intel-v3-global-intelligence",
+    "intel-v3-news-intelligence",
+    "intel-v3-evolution-engine",
+    "intel-v3-forecasting-engine",
+    "intel-v3-interface-agent",
+    "intel-v3-api-gateway",
+    "intel-v3-rich-response-orchestrator",
+    "intel-v3-simulation-engine",
+    "intel-v3-agentic-orchestrator",
+    "intel-v3-self-evolution-engine",
+    "intel-v3-governance-service",
+]
+
+[tool.uv.sources]
+intel-v3-intel-core = { workspace = true }
+intel-v3-agentic-core = { workspace = true }
+intel-v3-topic-manager = { workspace = true }
+intel-v3-exploration-swarm = { workspace = true }
+intel-v3-knowledge-enhancer = { workspace = true }
+intel-v3-vectorization-service = { workspace = true }
+intel-v3-graph-builder = { workspace = true }
+intel-v3-verification-service = { workspace = true }
+intel-v3-pipeline-orchestrator = { workspace = true }
+intel-v3-global-intelligence = { workspace = true }
+intel-v3-news-intelligence = { workspace = true }
+intel-v3-evolution-engine = { workspace = true }
+intel-v3-forecasting-engine = { workspace = true }
+intel-v3-interface-agent = { workspace = true }
+intel-v3-api-gateway = { workspace = true }
+intel-v3-rich-response-orchestrator = { workspace = true }
+intel-v3-simulation-engine = { workspace = true }
+intel-v3-agentic-orchestrator = { workspace = true }
+intel-v3-self-evolution-engine = { workspace = true }
+intel-v3-governance-service = { workspace = true }
+
+[tool.uv.workspace]
+members = [
+    "packages/intel-core",
+    "packages/agentic-core",
+    "packages/topic-manager",
+    "packages/exploration-swarm",
+    "packages/knowledge-enhancer",
+    "packages/vectorization-service",
+    "packages/graph-builder",
+    "packages/verification-service",
+    "packages/pipeline-orchestrator",
+    "packages/global-intelligence",
+    "packages/news-intelligence",
+    "packages/evolution-engine",
+    "packages/forecasting-engine",
+    "packages/interface-agent",
+    "packages/api-gateway",
+    "packages/rich-response-orchestrator",
+    "packages/simulation-engine",
+    "packages/agentic-orchestrator",
+    "packages/self-evolution-engine",
+    "packages/governance-service",
+]
+
+[tool.uv]
+dev-dependencies = [
+    "ruff>=0.12.0",
+    "pytest>=8.4.0",
+    "pytest-asyncio>=0.26.0",
+    "pytest-cov>=6.1.0",
+    "httpx>=0.28.0",
+    "mypy>=1.16.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["packages"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "SIM", "TCH"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["packages"]
+pythonpath = ["."]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
