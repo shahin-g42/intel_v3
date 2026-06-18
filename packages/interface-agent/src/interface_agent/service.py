@@ -1,22 +1,23 @@
-"""Jarvis Service — 4-layer speed response + AgentOS deployment.
+"""Jarvis Service — Real research with web search + deep orchestration.
 
 Speed Architecture:
   Layer 0: HotInsight cache (FalkorDB) — <50ms
-  Layer 1: Preemptive fast fallback — <500ms (v1's killer pattern)
-  Layer 2: Parallel retrieval + Agno Agent — 2-4s
-  Layer 3: Deep research workflow — 8-15s
+  Layer 1: Preemptive fast fallback — <500ms (stored evidence)
+  Layer 2: Web search + GraphRAG + LLM — 3-8s (REAL research)
+  Layer 3: Deep research orchestrator — 10-25s (multi-step)
 
-Execution Modes (DeerFlow 2.0 pattern):
-  flash: HotInsight only
-  standard: GraphRAG
-  pro: Deep research workflow
-  ultra: Team coordination with sub-agents
+Execution Modes:
+  flash: HotInsight only (<50ms)
+  standard: Web search + agent synthesis (3-8s)
+  pro: Deep research with decomposition (10-20s)
+  ultra: Team coordination (15-30s)
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
 import uuid
 from typing import Any, AsyncIterator
@@ -35,6 +36,8 @@ from intel_core.toolkits.reasoning_bank import ReasoningBankToolkit
 from intel_core.utils.streaming import ThinkTagStreamFilter, sse_event, sse_block
 from intel_core.utils.resilience import LoadShedder
 from intel_core.utils.trajectory import TrajectoryRecorder
+from intel_core.search.web_search import WebSearch, SearchResponse, classify_authority
+from intel_core.search.deep_research import DeepResearchEngine
 
 from interface_agent.agent import (
     build_jarvis_agent,
@@ -46,7 +49,7 @@ logger = structlog.get_logger()
 
 
 class JarvisService:
-    """Jarvis query service with 4-layer speed architecture."""
+    """Jarvis query service with REAL web search + 4-layer speed architecture."""
 
     def __init__(self) -> None:
         self.agent = build_jarvis_agent()
@@ -57,6 +60,8 @@ class JarvisService:
         self.stream_filter = ThinkTagStreamFilter()
         self.load_shedder = LoadShedder(max_concurrent=settings.jarvis_max_concurrent_queries)
         self.trajectory_recorder = TrajectoryRecorder()
+        self.web_search = WebSearch(max_results=8, extract_content=True, timeout=12.0)
+        self.deep_research = DeepResearchEngine(max_sub_queries=5, results_per_query=5)
 
     async def query(
         self,
@@ -66,10 +71,7 @@ class JarvisService:
         session_id: str = "",
         execution_mode: str = "standard",
     ) -> AsyncIterator[str]:
-        """Process a Jarvis query through the 4-layer speed architecture.
-
-        Yields SSE events as the response is assembled.
-        """
+        """Process a Jarvis query through the 4-layer speed architecture."""
         start_time = time.time()
         query_id = str(uuid.uuid4())
         query_hash = hashlib.md5(f"{topic_id}:{query}".encode()).hexdigest()
@@ -78,41 +80,38 @@ class JarvisService:
             "jarvis.query.start",
             query_id=query_id,
             query=query[:100],
-            topic_id=topic_id,
             execution_mode=execution_mode,
         )
 
         # ── Layer 0: HotInsight cache (<50ms) ──
-        if topic_id and execution_mode != "deep":
+        if topic_id and execution_mode == "flash":
             hot_result = await self._try_layer0(topic_id, query_hash)
             if hot_result.get("found"):
                 latency_ms = int((time.time() - start_time) * 1000)
-                logger.info("jarvis.query.layer0_hit", query_id=query_id, latency_ms=latency_ms)
                 yield sse_block("text", {"content": hot_result["answer_text"]})
                 yield sse_event("done", {"query_id": query_id, "layer": 0, "latency_ms": latency_ms})
                 return
 
         # ── Layer 1: Preemptive fast fallback (<500ms) ──
-        if topic_id and execution_mode != "deep":
+        if topic_id and execution_mode == "flash":
             fast_result = await self._try_layer1(topic_id)
             if fast_result.get("sufficient"):
                 latency_ms = int((time.time() - start_time) * 1000)
-                logger.info("jarvis.query.layer1_hit", query_id=query_id, latency_ms=latency_ms)
                 yield sse_block("text", {"content": fast_result["answer_text"]})
                 for source in fast_result.get("sources", []):
                     yield sse_block("source", source)
                 yield sse_event("done", {"query_id": query_id, "layer": 1, "latency_ms": latency_ms})
                 return
 
-        # ── Layer 2: Parallel retrieval + Agent (2-4s) ──
+        # ── Layer 2: Web search + Agent (3-8s) — THE REAL STUFF ──
         if execution_mode in ("standard", "flash"):
-            async for event in self._run_layer2(query, topic_id, query_id, session_id, principal_id):
+            async for event in self._run_layer2_with_search(query, topic_id, query_id, session_id, principal_id):
                 yield event
             return
 
-        # ── Layer 3: Deep research workflow (8-15s) ──
+        # ── Layer 3: Deep research orchestrator (10-25s) ──
         if execution_mode in ("deep", "pro", "ultra"):
-            async for event in self._run_layer3(query, topic_id, query_id, session_id, principal_id, execution_mode):
+            async for event in self._run_layer3_deep(query, topic_id, query_id, session_id, principal_id, execution_mode):
                 yield event
             return
 
@@ -125,10 +124,7 @@ class JarvisService:
             return {"found": False}
 
     async def _try_layer1(self, topic_id: str) -> dict[str, Any]:
-        """Layer 1: Preemptive fast fallback — check stored evidence (v1's killer pattern).
-
-        Sufficiency test: min 3 sources + 1 provenance claim + summary content.
-        """
+        """Layer 1: Preemptive fast fallback from stored evidence."""
         try:
             client = await get_mongodb()
             db = client["intel_v3"]
@@ -138,29 +134,45 @@ class JarvisService:
             )
             if not evidence_pack:
                 return {"sufficient": False}
-
             sources = evidence_pack.get("sources", [])
             provenance = evidence_pack.get("provenance_claims", [])
             summary = evidence_pack.get("summary_content", "")
-
-            is_sufficient = (
-                len(sources) >= settings.jarvis_fast_fallback_min_sources
-                and len(provenance) >= settings.jarvis_fast_fallback_min_provenance_claims
-                and bool(summary.strip())
-            )
-
+            is_sufficient = len(sources) >= 3 and len(provenance) >= 1 and bool(summary.strip())
             if is_sufficient:
-                return {
-                    "sufficient": True,
-                    "answer_text": summary,
-                    "sources": sources[:5],
-                }
+                return {"sufficient": True, "answer_text": summary, "sources": sources[:5]}
             return {"sufficient": False}
         except Exception as e:
             logger.warning("jarvis.layer1.failed", error=str(e))
             return {"sufficient": False}
 
-    async def _run_layer2(
+    async def _fetch_stored_evidence(self, topic_id: str) -> list[dict]:
+        """Fetch pre-stored evidence packs for a topic from MongoDB."""
+        if not topic_id:
+            return []
+        try:
+            client = await get_mongodb()
+            db = client["intel_v3"]
+            pack = await db.evidence_packs.find_one({"topic_id": topic_id})
+            if not pack:
+                return []
+            sources = []
+            for s in pack.get("sources", []):
+                sources.append({
+                    "title": s.get("title", ""),
+                    "url": s.get("url", ""),
+                    "snippet": s.get("snippet", ""),
+                    "content": s.get("content", s.get("snippet", "")),
+                    "domain": s.get("domain", ""),
+                    "tier": s.get("authority_tier", "T3"),
+                    "from_store": True,
+                })
+            logger.info("jarvis.stored_evidence.loaded", topic_id=topic_id, sources=len(sources))
+            return sources
+        except Exception as e:
+            logger.warning("jarvis.stored_evidence.failed", error=str(e))
+            return []
+
+    async def _run_layer2_with_search(
         self,
         query: str,
         topic_id: str,
@@ -168,111 +180,145 @@ class JarvisService:
         session_id: str,
         principal_id: str,
     ) -> AsyncIterator[str]:
-        """Layer 2: Proactive parallel retrieval + Agno Agent response."""
+        """Layer 2: REAL web search + stored evidence + GraphRAG + LLM synthesis.
+
+        This is the core research path that actually searches the web.
+        """
         start = time.time()
 
-        # Retrieve ReasoningBank strategies (non-blocking)
-        strategies = []
+        yield sse_event("thinking", {"status": "searching", "step": "Searching the web..."})
+
+        # ── Step 1: Run web search + stored evidence + GraphRAG in parallel ──
+        web_results: list[dict] = []
+        stored_evidence: list[dict] = []
+        graph_context = ""
+
         try:
-            result = await asyncio.wait_for(
-                self.reasoning_bank.retrieve_relevant_strategies(query=query, top_k=settings.reasoning_bank_top_k),
-                timeout=settings.jarvis_reasoning_bank_timeout_ms / 1000,
-            )
-            strategies = result.get("strategies", [])
-        except (asyncio.TimeoutError, Exception) as e:
-            logger.warning("jarvis.layer2.reasoning_bank_timeout", error=str(e))
+            # Parallel: web search + stored evidence + vector search + graph search
+            tasks = {
+                "web": self.web_search.search(query),
+                "stored": self._fetch_stored_evidence(topic_id),
+                "vector": self.graph_rag.vector_search(query, topic_id=topic_id or None, limit=5, score_threshold=0.3),
+                "hugegraph": self.graph_rag.graph_search(query, store="hugegraph", limit=5),
+                "falkordb": self.graph_rag.graph_search(query, store="falkordb", limit=5),
+            }
+            results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+            result_map = dict(zip(tasks.keys(), results))
 
-        # ── Proactive parallel retrieval ──
-        # Run vector_search + graph_search + HotInsight in parallel BEFORE the LLM call
-        retrieval_context = ""
-        query_hash = hashlib.md5(f"{topic_id}:{query}".encode()).hexdigest() if topic_id else ""
-        try:
-            retrieval_tasks = {}
+            # Process web search results
+            web_resp = result_map.get("web")
+            if isinstance(web_resp, SearchResponse) and web_resp.results:
+                web_results = [
+                    {
+                        "title": r.title,
+                        "url": r.url,
+                        "snippet": r.snippet,
+                        "content": r.content[:500] if r.content else r.snippet,
+                        "domain": r.domain,
+                        "tier": r.authority_tier,
+                    }
+                    for r in web_resp.results
+                ]
+                logger.info("jarvis.layer2.web_search_ok", results=len(web_results))
+            elif isinstance(web_resp, SearchResponse) and web_resp.error:
+                logger.warning("jarvis.layer2.web_search_error", error=web_resp.error)
 
-            # Qdrant vector search
-            retrieval_tasks["vector"] = self.graph_rag.vector_search(
-                query=query,
-                topic_id=topic_id or None,
-                limit=5,
-                score_threshold=0.4,
-            )
+            # Process stored evidence from previous research runs
+            stored_resp = result_map.get("stored")
+            if isinstance(stored_resp, list) and stored_resp:
+                stored_evidence = stored_resp
+                logger.info("jarvis.layer2.stored_evidence_ok", sources=len(stored_evidence))
 
-            # HugeGraph canonical search
-            retrieval_tasks["hugegraph"] = self.graph_rag.graph_search(
-                query=query, store="hugegraph", limit=5
-            )
-
-            # FalkorDB hot search
-            retrieval_tasks["falkordb"] = self.graph_rag.graph_search(
-                query=query, store="falkordb", limit=5
-            )
-
-            # HotInsight lookup
-            if topic_id and query_hash:
-                retrieval_tasks["hot_insight"] = self.graph_rag.hot_insight_lookup(
-                    topic_id=topic_id, query_hash=query_hash
-                )
-
-            results = await asyncio.gather(*retrieval_tasks.values(), return_exceptions=True)
-            result_map = dict(zip(retrieval_tasks.keys(), results))
-
-            # Build retrieval context for the agent
+            # Process graph context
             context_parts = []
-
-            # HotInsight fast path
-            hot = result_map.get("hot_insight", {})
-            if isinstance(hot, dict) and hot.get("found"):
-                context_parts.append(f"## Pre-computed HotInsight (confidence: {hot.get('confidence', '?')})\n{hot.get('answer_text', '')[:1000]}")
-
-            # Vector hits
-            vector = result_map.get("vector", {})
-            if isinstance(vector, dict) and vector.get("hits"):
-                context_parts.append("## Relevant Evidence (semantic similarity)")
-                for hit in vector["hits"][:5]:
-                    payload = hit.get("payload", {})
-                    score = hit.get("score", 0)
-                    content = payload.get("content", "")[:400]
-                    source = payload.get("source_name", payload.get("source_url", "unknown"))
-                    if content:
-                        context_parts.append(f"- [Score: {score:.2f}] {content} [Source: {source}]")
-
-            # Graph entities
             for store_name in ["hugegraph", "falkordb"]:
                 graph_result = result_map.get(store_name, {})
                 if isinstance(graph_result, dict) and graph_result.get("entities"):
-                    context_parts.append(f"## Knowledge Graph ({store_name})")
-                    for ent in graph_result["entities"][:5]:
+                    for ent in graph_result["entities"][:3]:
                         if isinstance(ent, dict):
                             name = ent.get("name", ent.get("properties", {}).get("name", ""))
                             content = ent.get("content", ent.get("properties", {}).get("content", ""))[:200]
                             if name:
                                 context_parts.append(f"- **{name}**: {content}")
 
+            vector = result_map.get("vector", {})
+            if isinstance(vector, dict) and vector.get("hits"):
+                for hit in vector["hits"][:3]:
+                    payload = hit.get("payload", {})
+                    content = payload.get("content", "")[:300]
+                    source = payload.get("source_name", payload.get("source_url", ""))
+                    if content:
+                        context_parts.append(f"- [Score: {hit.get('score', 0):.2f}] {content} [Source: {source}]")
+
             if context_parts:
-                retrieval_context = "\n\n## Retrieved Evidence Context:\n" + "\n".join(context_parts)
-                logger.info("jarvis.layer2.retrieval_complete",
-                           vector_hits=len(vector.get("hits", [])) if isinstance(vector, dict) else 0,
-                           graph_entities=sum(len(result_map.get(s, {}).get("entities", [])) if isinstance(result_map.get(s, {}), dict) else 0 for s in ["hugegraph", "falkordb"]),
-                           hot_hit=bool(hot.get("found") if isinstance(hot, dict) else False))
+                graph_context = "\n".join(context_parts)
 
         except Exception as e:
             logger.warning("jarvis.layer2.retrieval_failed", error=str(e))
 
-        # Inject strategic context
-        strategy_context = ""
-        if strategies:
-            strategy_context = "\n\n## Strategic Guidance (from experience):\n"
-            for s in strategies[:3]:
-                strategy_context += f"- {s.get('title', '')}: {s.get('content', '')[:200]}\n"
+        # ── Step 2: Merge stored evidence + web search results ──
+        # Prioritize stored evidence (topic-specific, pre-vetted) over fresh web search
+        all_sources = []
+        seen_urls = set()
+        # Add stored evidence first (deduplicated)
+        for s in stored_evidence:
+            if s["url"] and s["url"] not in seen_urls:
+                seen_urls.add(s["url"])
+                all_sources.append(s)
+        # Then add fresh web search results
+        for s in web_results:
+            if s["url"] and s["url"] not in seen_urls:
+                seen_urls.add(s["url"])
+                all_sources.append(s)
 
-        # Combine all context
-        full_query = query + retrieval_context + strategy_context
+        # Sort by authority tier (T1 first)
+        tier_order = {"T1": 0, "T2": 1, "T3": 2, "T4": 3, "T5": 4}
+        all_sources.sort(key=lambda x: tier_order.get(x.get("tier", "T3"), 2))
 
-        yield sse_event("thinking", {"status": "generating", "strategies_loaded": len(strategies)})
+        # Limit to top 12 sources
+        all_sources = all_sources[:12]
 
+        logger.info("jarvis.layer2.merged_sources",
+                     stored=len(stored_evidence), web=len(web_results), total=len(all_sources))
+
+        # ── Step 3: Build context-augmented query for the agent ──
+        web_context = ""
+        if all_sources:
+            web_parts = []
+            for i, r in enumerate(all_sources, 1):
+                content = r.get("content") or r.get("snippet", "")
+                source_label = "STORED" if r.get("from_store") else "LIVE"
+                web_parts.append(
+                    f"[Source {i}: {r['title']} | {r['domain']} | {r['tier']} | {source_label}]\n"
+                    f"{content[:400]}\n"
+                    f"URL: {r['url']}"
+                )
+            web_context = "\n\n## Research Sources (stored evidence + live web search):\n" + "\n---\n".join(web_parts)
+
+        graph_section = ""
+        if graph_context:
+            graph_section = "\n\n## Knowledge Graph Context:\n" + graph_context
+
+        full_query = query + web_context + graph_section
+
+        # Emit search progress
+        yield sse_event("thinking", {"status": "generating", "step": f"Synthesizing from {len(all_sources)} sources ({len(stored_evidence)} stored + {len(web_results)} fresh)..."})
+
+        # Emit sources immediately so frontend can show them
+        for i, r in enumerate(all_sources):
+            yield sse_block("source", {
+                "index": i + 1,
+                "title": r["title"],
+                "url": r["url"],
+                "domain": r["domain"],
+                "tier": r["tier"],
+                "snippet": r.get("snippet", "")[:150],
+                "from_store": r.get("from_store", False),
+            })
+
+        # ── Step 3: Stream LLM response with grounded context ──
         try:
             async with self.load_shedder:
-                # ── STREAMING: yield tokens as they arrive (perceived latency << 1s) ──
                 full_content = ""
                 first_token_time = None
                 stream_start = time.time()
@@ -285,7 +331,6 @@ class JarvisService:
                     content = getattr(event, "content", None)
                     event_type = getattr(event, "event", None)
 
-                    # Only forward RunContent events (actual text tokens)
                     if event_type == "RunContent" and content:
                         if first_token_time is None:
                             first_token_time = time.time() - stream_start
@@ -294,20 +339,21 @@ class JarvisService:
                         if filtered_chunk:
                             yield sse_block("text_delta", {"content": filtered_chunk})
 
-                # Final complete text block (for clients that don't assemble deltas)
                 if full_content:
                     filtered_full = self.stream_filter.filter(full_content)
                     yield sse_block("text", {"content": filtered_full})
                 else:
-                    yield sse_block("text", {"content": "I couldn't generate a response."})
-                    full_content = ""
+                    # Fallback: just present the web results
+                    fallback = self._format_web_results(query, web_results)
+                    yield sse_block("text", {"content": fallback})
+                    full_content = fallback
 
-                # Yield suggestions
+                # Suggestions
                 yield sse_block("suggestion", {
                     "suggestions": [
-                        f"Tell me more about {query[:50]}",
+                        f"Latest developments in {query[:40]}",
                         "What are the key sources?",
-                        "Show related topics",
+                        f"Deep dive: {query[:40]}",
                     ]
                 })
 
@@ -318,25 +364,30 @@ class JarvisService:
                     "layer": 2,
                     "latency_ms": latency_ms,
                     "first_token_ms": first_token_ms,
+                    "web_sources": len(web_results),
                 })
 
-                logger.info("jarvis.layer2.stream_complete",
+                logger.info("jarvis.layer2.complete",
                            query_id=query_id,
-                           first_token_ms=first_token_ms,
-                           total_ms=latency_ms,
+                           web_sources=len(web_results),
+                           latency_ms=latency_ms,
                            chars=len(full_content))
 
-                # Record trajectory (async, non-blocking)
                 asyncio.create_task(self._record_trajectory(
                     query_id, query, full_content, latency_ms, True
                 ))
 
         except Exception as e:
             logger.error("jarvis.layer2.failed", error=str(e))
-            yield sse_block("text", {"content": f"I encountered an issue processing your query: {str(e)}"})
+            # Still try to return web results even if LLM fails
+            if web_results:
+                fallback = self._format_web_results(query, web_results)
+                yield sse_block("text", {"content": fallback})
+            else:
+                yield sse_block("text", {"content": f"I encountered an issue: {str(e)}"})
             yield sse_event("error", {"query_id": query_id, "error": str(e)})
 
-    async def _run_layer3(
+    async def _run_layer3_deep(
         self,
         query: str,
         topic_id: str,
@@ -345,60 +396,35 @@ class JarvisService:
         principal_id: str,
         execution_mode: str,
     ) -> AsyncIterator[str]:
-        """Layer 3: Deep research workflow with token-level streaming."""
+        """Layer 3: Deep research with multi-step decomposition + search + synthesis."""
         start = time.time()
 
-        yield sse_event("thinking", {"status": "deep_research", "mode": execution_mode})
+        yield sse_event("thinking", {"status": "deep_research", "step": "Starting deep research..."})
 
         try:
-            # Select the runner based on mode
-            runner = self.team if execution_mode == "ultra" else self.agent
-
-            full_content = ""
-            first_token_time = None
-            stream_start = time.time()
-
-            async for event in runner.arun(
+            async for event in self.deep_research.research(
                 query,
+                model=self.agent.model if hasattr(self.agent, 'model') else None,
                 session_id=session_id or query_id,
-                stream=True,
             ):
-                content = getattr(event, "content", None)
-                event_type = getattr(event, "event", None)
+                event_type = event.get("event", "")
+                data = event.get("data", {})
 
-                if event_type == "RunContent" and content:
-                    if first_token_time is None:
-                        first_token_time = time.time() - stream_start
-                    full_content += content
-                    filtered_chunk = self.stream_filter.filter(content)
-                    if filtered_chunk:
-                        yield sse_block("text_delta", {"content": filtered_chunk})
-
-            # Final complete text block
-            if full_content:
-                filtered_full = self.stream_filter.filter(full_content)
-                yield sse_block("text", {"content": filtered_full})
-            else:
-                yield sse_block("text", {"content": "Deep research did not produce a response."})
-                full_content = ""
-
-            yield sse_block("research", {
-                "steps": ["Query classification", "Parallel retrieval", "Evidence assembly",
-                          "Quality gate", "Response generation"],
-                "mode": execution_mode,
-            })
+                if event_type == "thinking":
+                    yield sse_event("thinking", data)
+                elif event_type == "text_delta":
+                    yield sse_block("text_delta", data)
+                elif event_type == "text":
+                    yield sse_block("text", data)
+                elif event_type == "source":
+                    yield sse_block("source", data)
+                elif event_type == "done":
+                    data["query_id"] = query_id
+                    yield sse_event("done", data)
 
             latency_ms = int((time.time() - start) * 1000)
-            first_token_ms = int(first_token_time * 1000) if first_token_time else latency_ms
-            yield sse_event("done", {
-                "query_id": query_id,
-                "layer": 3,
-                "latency_ms": latency_ms,
-                "first_token_ms": first_token_ms,
-            })
-
             asyncio.create_task(self._record_trajectory(
-                query_id, query, full_content, latency_ms, True
+                query_id, query, "", latency_ms, True
             ))
 
         except Exception as e:
@@ -406,14 +432,21 @@ class JarvisService:
             yield sse_block("text", {"content": f"Deep research encountered an issue: {str(e)}"})
             yield sse_event("error", {"query_id": query_id, "error": str(e)})
 
+    def _format_web_results(self, query: str, results: list[dict]) -> str:
+        """Format web search results as a readable report when LLM is unavailable."""
+        lines = [f"## Web Search Results: {query}\n"]
+        for i, r in enumerate(results[:8], 1):
+            lines.append(f"### [{i}] {r['title']}")
+            lines.append(f"**{r['domain']}** ({r['tier']}) — [{r['url']}]({r['url']})\n")
+            snippet = r.get("content") or r.get("snippet", "")
+            lines.append(f"{snippet[:300]}\n")
+        lines.append(f"\n---\n*{len(results)} sources found via web search*")
+        return "\n".join(lines)
+
     async def _record_trajectory(
         self, query_id: str, query: str, response: str, latency_ms: int, is_success: bool
     ) -> None:
-        """Record trajectory for ReasoningBank extraction (non-blocking).
-
-        After recording, also triggers ReasoningBank strategy extraction
-        as an async post-hook to the self-evolution-engine.
-        """
+        """Record trajectory for ReasoningBank extraction."""
         try:
             trajectory_id = await self.trajectory_recorder.record(
                 agent_id="jarvis-v3",
@@ -423,66 +456,16 @@ class JarvisService:
                 latency_ms=latency_ms,
                 is_success=is_success,
             )
-
-            # Wire Jarvis → ReasoningBank extraction (async, non-blocking)
-            if settings.feature_self_evolution:
-                await self._extract_reasoning_strategy(
-                    trajectory_id=trajectory_id,
-                    quality_score=0.8 if is_success else 0.3,
-                    is_success=is_success,
-                )
         except Exception as e:
             logger.warning("jarvis.trajectory_record.failed", error=str(e))
 
-    async def _extract_reasoning_strategy(
-        self,
-        trajectory_id: str,
-        quality_score: float,
-        is_success: bool,
-    ) -> None:
-        """Call self-evolution-engine to extract reasoning strategy from trajectory.
-
-        This is the post-hook that feeds Jarvis trajectories into the ReasoningBank
-        for continuous learning (Google ICLR 2026 pattern).
-        """
-        try:
-            import httpx
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.post(
-                    f"http://self-evolution-engine:{settings.port_self_evolution_engine}/api/v3/evolution/extract",
-                    params={
-                        "trajectory_id": trajectory_id,
-                        "quality_score": quality_score,
-                        "is_success": is_success,
-                    },
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    logger.debug(
-                        "jarvis.reasoning_extracted",
-                        trajectory_id=trajectory_id,
-                        strategy_id=data.get("strategy_id"),
-                    )
-                else:
-                    logger.warning(
-                        "jarvis.reasoning_extract.failed",
-                        status=resp.status_code,
-                    )
-        except Exception as e:
-            # Non-critical: extraction failure shouldn't impact user response
-            logger.debug("jarvis.reasoning_extract.error", error=str(e))
-
-
-# ──────────────────────────────────────────────
-# AG-UI Block Types
-# ──────────────────────────────────────────────
 
 class AGUIBlockTypes:
     """AG-UI custom event block types for Jarvis responses."""
-    TEXT = "text"              # Main answer markdown
-    SOURCE = "source"          # Citation card with trust tier badge
-    SUGGESTION = "suggestion"  # Follow-up query chips
-    WIDGET = "widget"          # Contextual widgets (forecast, decision)
-    RESEARCH = "research"      # Thinking/research steps (collapsible)
-    EVIDENCE_CARD = "evidence_card"  # Evidence pack summary card
-    GRAPH_PATH = "graph_path"       # Graph traversal visualization
+    TEXT = "text"
+    SOURCE = "source"
+    SUGGESTION = "suggestion"
+    WIDGET = "widget"
+    RESEARCH = "research"
+    EVIDENCE_CARD = "evidence_card"
+    GRAPH_PATH = "graph_path"

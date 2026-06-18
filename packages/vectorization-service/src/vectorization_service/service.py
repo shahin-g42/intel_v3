@@ -167,10 +167,13 @@ class VectorizationService:
         """Upsert vectors into Qdrant with metadata payloads."""
         from qdrant_client.models import PointStruct
         
+        import hashlib
         points = []
         for chunk, embedding in zip(chunks, embeddings):
+            # Use positive uint64 ID from hashlib (Qdrant requires non-negative IDs)
+            point_id = int(hashlib.md5(chunk.chunk_id.encode()).hexdigest()[:16], 16)
             point = PointStruct(
-                id=hash(chunk.chunk_id),
+                id=point_id,
                 vector=embedding,
                 payload={
                     "chunk_id": chunk.chunk_id,

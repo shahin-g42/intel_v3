@@ -62,7 +62,8 @@ _base_app = FastAPI(
 
 _base_app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:3401", "http://localhost:3400", "http://localhost:3000", "http://127.0.0.1:3401", "http://127.0.0.1:3400"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -273,7 +274,7 @@ def _build_agentos_app():
             enable_mcp_server=True,
             a2a_interface=False,  # NOTE: Set True when a2a-sdk/Agno type compat fixed
             authorization=False,  # Handled by our API Gateway middleware
-            cors_allowed_origins=["*"],
+            cors_allowed_origins=["http://localhost:3401", "http://localhost:3400", "http://localhost:3000", "http://127.0.0.1:3401", "http://127.0.0.1:3400"],
             tracing=False,  # Can enable when Jaeger is connected
             auto_provision_dbs=True,
         )

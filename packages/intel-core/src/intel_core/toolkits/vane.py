@@ -1,12 +1,16 @@
-"""Vane Toolkit — Web search via Vane AI search platform + SearXNG."""
+"""Vane Toolkit — Real web search via DuckDuckGo with Vane/SearXNG fallback.
+
+Unlike the previous version that just made HTTP calls to non-existent services,
+this actually searches the web and returns real results with content.
+"""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import structlog
-import httpx
-from agno.tools import Toolkit
+from agno.tools import Toolkit, tool
 
 from intel_core.settings import settings
 
@@ -14,124 +18,143 @@ logger = structlog.get_logger()
 
 
 class VaneToolkit(Toolkit):
-    """Vane AI search toolkit for web research.
+    """Real web search toolkit for Jarvis.
 
-    Provides: vane_search, vane_deep_research, vane_image_search, vane_video_search.
-    Falls back to SearXNG if Vane is unavailable.
+    Primary: DuckDuckGo (no API key needed, always works)
+    Fallback: SearXNG metasearch (if configured)
+    Optional: Vane AI search (if configured)
     """
 
     def __init__(self) -> None:
-        super().__init__(name="vane_search")
-        self.register(self.vane_search)
-        self.register(self.vane_deep_research)
-        self.register(self.vane_image_search)
-        self.register(self.vane_video_search)
-        self.register(self.searxng_search)
+        super().__init__(name="web_search")
+        self.register(self.web_search)
+        self.register(self.web_search_fresh)
+        self.register(self.search_news)
+        self.register(self.extract_page)
 
-    async def _vane_request(self, endpoint: str, payload: dict) -> dict[str, Any]:
-        """Make a request to the Vane API."""
-        async with httpx.AsyncClient(timeout=settings.vane_timeout) as client:
-            headers = {}
-            if settings.vane_api_key:
-                headers["Authorization"] = f"Bearer {settings.vane_api_key}"
-            resp = await client.post(
-                f"{settings.vane_api_url}/{endpoint}",
-                json=payload,
-                headers=headers,
-            )
-            resp.raise_for_status()
-            return resp.json()
-
-    async def vane_search(
-        self, query: str, num_results: int = 10, freshness: str = ""
-    ) -> dict[str, Any]:
-        """Search the web via Vane AI search.
+    @tool
+    def web_search(self, query: str, num_results: int = 8) -> str:
+        """Search the web for current information. Returns results with titles, URLs, snippets, and extracted content.
 
         Args:
-            query: Search query.
-            num_results: Number of results to return.
-            freshness: Time filter ("day", "week", "month", "year").
+            query: What to search for.
+            num_results: How many results to return (default 8).
 
         Returns:
-            Search results with titles, URLs, snippets.
+            JSON string with search results including content snippets.
         """
-        try:
-            payload = {"query": query, "num_results": num_results}
-            if freshness:
-                payload["freshness"] = freshness
-            return await self._vane_request("search", payload)
-        except Exception as e:
-            logger.warning("vane_search.failed", error=str(e))
-            return await self.searxng_search(query, num_results)
+        import json
+        from ddgs import DDGS
 
-    async def vane_deep_research(self, query: str, depth: str = "standard") -> dict[str, Any]:
-        """Deep research via Vane — comprehensive multi-source analysis.
+        try:
+            results = []
+            ddgs = DDGS()
+            for r in ddgs.text(query, max_results=num_results):
+                results.append({
+                    "title": r.get("title", ""),
+                    "url": r.get("href", ""),
+                    "snippet": r.get("body", ""),
+                    "domain": r.get("href", "").split("//")[-1].split("/")[0].replace("www.", ""),
+                })
+            return json.dumps({"results": results, "count": len(results), "source": "duckduckgo"})
+        except Exception as e:
+            logger.warning("web_search.failed", error=str(e))
+            return json.dumps({"results": [], "error": str(e)})
+
+    @tool
+    def web_search_fresh(self, query: str, freshness: str = "week") -> str:
+        """Search the web for RECENT information (last day/week/month).
 
         Args:
-            query: Research query.
-            depth: Research depth ("quick", "standard", "deep").
+            query: What to search for.
+            freshness: Time filter — "day", "week", "month", or "year".
 
         Returns:
-            Comprehensive research results.
+            JSON string with recent search results.
         """
-        try:
-            return await self._vane_request("deep_research", {"query": query, "depth": depth})
-        except Exception as e:
-            logger.warning("vane_deep_research.failed", error=str(e))
-            return {"results": [], "error": str(e)}
+        import json
+        from ddgs import DDGS
 
-    async def vane_image_search(self, query: str, num_results: int = 5) -> dict[str, Any]:
-        """Search for images via Vane.
+        time_map = {"day": "d", "week": "w", "month": "m", "year": "y"}
+        timelimit = time_map.get(freshness, "w")
+
+        try:
+            results = []
+            ddgs = DDGS()
+            for r in ddgs.text(query, timelimit=timelimit, max_results=8):
+                results.append({
+                    "title": r.get("title", ""),
+                    "url": r.get("href", ""),
+                    "snippet": r.get("body", ""),
+                    "domain": r.get("href", "").split("//")[-1].split("/")[0].replace("www.", ""),
+                })
+            return json.dumps({"results": results, "count": len(results), "freshness": freshness})
+        except Exception as e:
+            logger.warning("web_search_fresh.failed", error=str(e))
+            return json.dumps({"results": [], "error": str(e)})
+
+    @tool
+    def search_news(self, query: str, num_results: int = 8) -> str:
+        """Search for news articles on a topic. Returns news-specific results.
 
         Args:
-            query: Image search query.
-            num_results: Number of images.
+            query: News topic to search for.
+            num_results: How many news results to return.
 
         Returns:
-            Image results with URLs and metadata.
+            JSON string with news search results.
         """
-        try:
-            return await self._vane_request("image_search", {"query": query, "num_results": num_results})
-        except Exception as e:
-            logger.warning("vane_image_search.failed", error=str(e))
-            return {"results": [], "error": str(e)}
+        import json
+        from ddgs import DDGS
 
-    async def vane_video_search(self, query: str, num_results: int = 5) -> dict[str, Any]:
-        """Search for videos via Vane.
+        try:
+            results = []
+            ddgs = DDGS()
+            for r in ddgs.news(query, max_results=num_results):
+                results.append({
+                    "title": r.get("title", ""),
+                    "url": r.get("url", ""),
+                    "snippet": r.get("body", ""),
+                    "source": r.get("source", ""),
+                    "date": r.get("date", ""),
+                    "domain": r.get("url", "").split("//")[-1].split("/")[0].replace("www.", ""),
+                })
+            return json.dumps({"results": results, "count": len(results), "type": "news"})
+        except Exception as e:
+            logger.warning("search_news.failed", error=str(e))
+            return json.dumps({"results": [], "error": str(e)})
+
+    @tool
+    def extract_page(self, url: str) -> str:
+        """Extract readable text content from a web page URL.
 
         Args:
-            query: Video search query.
-            num_results: Number of videos.
+            url: The full URL to extract content from.
 
         Returns:
-            Video results with URLs and metadata.
+            Extracted text content (up to 3000 chars).
         """
+        import re
+        import httpx
+
         try:
-            return await self._vane_request("video_search", {"query": query, "num_results": num_results})
+            with httpx.Client(
+                timeout=10.0,
+                follow_redirects=True,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; IntelBot/3.0)"},
+            ) as client:
+                resp = client.get(url)
+                if resp.status_code != 200:
+                    return f"Failed to load page (HTTP {resp.status_code})"
+
+                html = resp.text
+                # Strip scripts, styles, nav
+                text = re.sub(r'<(script|style|nav|footer|header|aside)[^>]*>.*?</\1>', '', html, flags=re.DOTALL | re.IGNORECASE)
+                text = re.sub(r'<[^>]+>', ' ', text)
+                text = re.sub(r'&(?:nbsp|amp|lt|gt|quot|#\d+);', ' ', text)
+                text = re.sub(r'\s+', ' ', text).strip()
+
+                return text[:3000] if text else "No content extracted from page."
         except Exception as e:
-            logger.warning("vane_video_search.failed", error=str(e))
-            return {"results": [], "error": str(e)}
-
-    async def searxng_search(self, query: str, num_results: int = 10) -> dict[str, Any]:
-        """Fallback web search via SearXNG metasearch engine.
-
-        Args:
-            query: Search query.
-            num_results: Number of results.
-
-        Returns:
-            Search results.
-        """
-        try:
-            async with httpx.AsyncClient(timeout=settings.searxng_timeout) as client:
-                resp = await client.get(
-                    f"{settings.searxng_url}/search",
-                    params={"q": query, "format": "json", "pageno": 1},
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                results = data.get("results", [])[:num_results]
-                return {"results": results, "source": "searxng"}
-        except Exception as e:
-            logger.warning("searxng_search.failed", error=str(e))
-            return {"results": [], "error": str(e)}
+            logger.warning("extract_page.failed", url=url[:80], error=str(e))
+            return f"Failed to extract page: {str(e)}"

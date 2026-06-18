@@ -34,9 +34,9 @@ class ExplorationSwarmService:
         self.mongo = mongo_client
         self.kafka = kafka_producer
         self.db = mongo_client["intel_v3"]
-        self.topics_collection = self.db["topics"]
+        self.topics_collection = self.db["intel_v3.topics"]
         self.evidence_collection = self.db["evidence_chunks"]
-        self.research_collection = self.db["research_runs"]
+        self.research_collection = self.db["intel_v3.research_runs"]
 
     async def consume_kafka_events(self):
         """Consume TopicApprovedEvent from Kafka."""
@@ -160,10 +160,18 @@ class ExplorationSwarmService:
         topic: TopicNode,
         config: dict[str, Any],
     ) -> list[EvidenceChunk]:
-        """Run all research sources in parallel."""
+        """Run all research sources in parallel.
+        
+        Sources (in order of priority):
+        1. Vane deep research (AI-powered, best quality)
+        2. SearXNG metasearch (privacy-focused aggregation)
+        3. DuckDuckGo (always-available fallback via ddgs)
+        4. Academic search (arXiv, Semantic Scholar — optional)
+        """
         tasks = [
             self._search_vane(topic, config),
             self._search_searxng(topic, config),
+            self._search_duckduckgo(topic, config),
         ]
         
         # Add optional sources
@@ -265,6 +273,91 @@ class ExplorationSwarmService:
             logger.error(f"SearXNG search failed: {e}")
             return []
 
+    async def _search_duckduckgo(
+        self,
+        topic: TopicNode,
+        config: dict[str, Any],
+    ) -> list[EvidenceChunk]:
+        """Search using DuckDuckGo via ddgs package (always-available fallback).
+        
+        Runs synchronous ddgs in a thread pool to avoid blocking the event loop.
+        """
+        max_results = config.get("ddg_max_results", 15)
+        query = f"{topic.name}: {topic.description}" if topic.description else topic.name
+        
+        try:
+            chunks = await asyncio.to_thread(
+                self._ddg_search_sync, query, topic.topic_id, max_results,
+            )
+            logger.info(f"DuckDuckGo returned {len(chunks)} chunks for topic {topic.topic_id}")
+            return chunks
+        except Exception as e:
+            logger.error(f"DuckDuckGo search failed: {e}")
+            return []
+
+    def _ddg_search_sync(
+        self, query: str, topic_id: str, max_results: int
+    ) -> list[EvidenceChunk]:
+        """Synchronous DuckDuckGo search using ddgs package."""
+        from ddgs import DDGS
+        import re as _re
+        import httpx
+        
+        ddgs = DDGS()
+        results = list(ddgs.text(query, max_results=max_results))
+        
+        chunks = []
+        for r in results:
+            url = r.get("href", "")
+            title = r.get("title", "")
+            body = r.get("body", "")
+            
+            if not url:
+                continue
+            
+            # Classify authority from domain
+            authority = self._classify_source_authority(url)
+            
+            # Try to extract page content
+            content = body
+            if len(body) < 200:
+                try:
+                    with httpx.Client(
+                        timeout=10.0,
+                        follow_redirects=True,
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; IntelBot/3.0)"},
+                    ) as client:
+                        resp = client.get(url)
+                        if resp.status_code == 200:
+                            html = resp.text
+                            text = _re.sub(
+                                r'<(script|style|nav|footer|header|aside)[^>]*>.*?</\1>',
+                                '', html, flags=_re.DOTALL | _re.IGNORECASE,
+                            )
+                            text = _re.sub(r'<[^>]+>', ' ', text)
+                            text = _re.sub(r'\s+', ' ', text).strip()
+                            if len(text) > len(body):
+                                content = text[:3000]
+                except Exception:
+                    pass  # Use snippet as-is
+            
+            chunk = EvidenceChunk(
+                chunk_id=generate_id("chunk"),
+                topic_id=topic_id,
+                content=content,
+                source=SourceRecord(
+                    url=url,
+                    title=title,
+                    authority=authority,
+                    accessed_at=datetime.utcnow(),
+                ),
+                relevance_score=0.7 if authority.value.startswith("tier_1") or authority.value.startswith("tier_2") else 0.5,
+                extracted_at=datetime.utcnow(),
+            )
+            chunks.append(chunk)
+        
+        return chunks
+
     async def _search_academic(
         self,
         topic: TopicNode,
@@ -329,8 +422,10 @@ class ExplorationSwarmService:
 
     def _rank_by_authority(self, chunks: list[EvidenceChunk]) -> list[EvidenceChunk]:
         """Rank evidence chunks by source authority + relevance score."""
+        from intel_core.models.evidence import AUTHORITY_WEIGHTS
+
         def sort_key(chunk: EvidenceChunk) -> float:
-            authority_weight = chunk.source.authority.weight
+            authority_weight = AUTHORITY_WEIGHTS.get(chunk.source.authority, 0.5)
             relevance = chunk.relevance_score
             return (authority_weight * 0.6) + (relevance * 0.4)
         

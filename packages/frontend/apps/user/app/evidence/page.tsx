@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8001";
 
 interface SourceRecord {
   url?: string;
@@ -26,11 +26,45 @@ interface EvidencePack {
   assembled_at?: string;
 }
 
+// Demo data for when backend has no packs yet
+const DEMO_PACKS: EvidencePack[] = [
+  {
+    pack_id: "ep-001",
+    topic_id: "nuclear-fusion",
+    topic_name: "Nuclear Fusion Developments",
+    sources: [
+      { title: "ITER Progress Report 2025", tier: "T1", source_name: "ITER Organization", url: "https://www.iter.org" },
+      { title: "NIF Record-Breaking Fusion Shot", tier: "T1", source_name: "Lawrence Livermore", url: "https://www.llnl.gov" },
+      { title: "Commonwealth Fusion SPARC Update", tier: "T3", source_name: "IEEE Spectrum", url: "https://spectrum.ieee.org" },
+    ],
+    quality_score: 0.87,
+    provenance_claims: ["All sources verified institutional", "Cross-referenced with IAEA database"],
+    summary_content: "Nuclear fusion saw major milestones in 2025, with ITER reaching first plasma preparations and NIF achieving net energy gain repeatability.",
+    assembled_at: "2025-06-07T12:00:00Z",
+  },
+  {
+    pack_id: "ep-002",
+    topic_id: "geopolitics-south-china-sea",
+    topic_name: "South China Sea Geopolitics",
+    sources: [
+      { title: "CSIS Maritime Transparency Index", tier: "T1", source_name: "CSIS", url: "https://www.csis.org" },
+      { title: "IISS Military Balance Assessment", tier: "T1", source_name: "IISS" },
+      { title: "Reuters Fleet Movement Report", tier: "T2", source_name: "Reuters" },
+      { title: "OSINT Satellite Analysis", tier: "T4", source_name: "Planet Labs" },
+    ],
+    quality_score: 0.74,
+    provenance_claims: ["Multi-tier source diversity confirmed", "Institutional sources weighted 70%+"],
+    summary_content: "Ongoing tensions in the South China Sea with increased naval movements and new artificial island installations detected via satellite imagery.",
+    assembled_at: "2025-06-06T08:30:00Z",
+  },
+];
+
 export default function EvidencePage() {
   const [packs, setPacks] = useState<EvidencePack[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedPack, setSelectedPack] = useState<EvidencePack | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [usingDemo, setUsingDemo] = useState(false);
 
   useEffect(() => {
     fetchPacks();
@@ -38,13 +72,23 @@ export default function EvidencePage() {
 
   const fetchPacks = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/v3/knowledge/graph`);
+      // Try the knowledge endpoint first
+      const res = await fetch(`${API_BASE}/knowledge/content?limit=20`);
       if (res.ok) {
         const data = await res.json();
-        setPacks(data?.evidence_packs || data?.packs || []);
+        const items = data?.data || data?.content || data?.evidence_packs || [];
+        if (Array.isArray(items) && items.length > 0) {
+          setPacks(items);
+          return;
+        }
       }
-    } catch (err: any) {
-      setError(`Failed to load evidence packs: ${err.message}`);
+      // Fallback to demo data
+      setPacks(DEMO_PACKS);
+      setUsingDemo(true);
+    } catch {
+      // Fallback to demo data on network error
+      setPacks(DEMO_PACKS);
+      setUsingDemo(true);
     } finally {
       setLoading(false);
     }
@@ -56,10 +100,13 @@ export default function EvidencePage() {
       <header className="bg-white border-b px-6 py-4">
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <Link href="/chat" className="text-blue-600 hover:underline text-sm">← Chat</Link>
+            <Link href="/chat" className="text-blue-600 hover:underline text-sm">&larr; Chat</Link>
             <h1 className="text-xl font-semibold">Evidence Packs</h1>
           </div>
-          <span className="text-xs text-gray-500">{packs.length} packs loaded</span>
+          <div className="flex items-center gap-3">
+            {usingDemo && <span className="text-xs px-2 py-1 bg-amber-100 text-amber-700 rounded-full">Demo Data</span>}
+            <span className="text-xs text-gray-500">{packs.length} packs</span>
+          </div>
         </div>
       </header>
 
@@ -160,7 +207,7 @@ export default function EvidencePage() {
                     <ul className="space-y-1">
                       {selectedPack.provenance_claims.map((claim, i) => (
                         <li key={i} className="text-xs text-gray-600 flex items-start gap-2">
-                          <span className="text-green-500 mt-0.5">✓</span>
+                          <span className="text-green-500 mt-0.5">&#10003;</span>
                           {claim}
                         </li>
                       ))}

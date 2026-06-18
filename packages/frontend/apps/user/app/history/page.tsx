@@ -7,14 +7,16 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8001";
 
 interface SessionRecord {
   session_id: string;
-  query?: string;
-  response_preview?: string;
-  execution_mode?: string;
-  layer?: number;
-  latency_ms?: number;
-  first_token_ms?: number;
+  session_name?: string;
+  session_type?: string;
+  agent_id?: string;
   created_at?: string;
-  message_count?: number;
+  updated_at?: string;
+  metrics?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+  };
 }
 
 export default function HistoryPage() {
@@ -29,23 +31,14 @@ export default function HistoryPage() {
 
   const fetchHistory = async () => {
     try {
-      // Query AgentOS sessions endpoint
-      const res = await fetch(`${API_BASE}/agents/jarvis-v3/sessions?limit=50`);
+      // AgentOS sessions endpoint
+      const res = await fetch(`${API_BASE}/sessions?limit=50`);
       if (res.ok) {
-        const data = await res.json();
-        const items = data?.sessions || data?.data || data || [];
+        const body = await res.json();
+        const items = body?.data || body?.sessions || [];
         setSessions(Array.isArray(items) ? items : []);
       } else {
-        // Fallback: try the Jarvis query endpoint for recent history
-        const fallback = await fetch(`${API_BASE}/api/v3/jarvis/query`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: "__history__", mode: "flash" }),
-        });
-        if (fallback.ok) {
-          const data = await fallback.json();
-          setSessions(data?.sessions || []);
-        }
+        setError(`Failed to load sessions: HTTP ${res.status}`);
       }
     } catch (err: any) {
       setError(`Failed to load history: ${err.message}`);
@@ -60,7 +53,7 @@ export default function HistoryPage() {
       <header className="bg-white border-b px-6 py-4">
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <Link href="/chat" className="text-blue-600 hover:underline text-sm">← Chat</Link>
+            <Link href="/chat" className="text-blue-600 hover:underline text-sm">&larr; Chat</Link>
             <h1 className="text-xl font-semibold">Conversation History</h1>
           </div>
           <span className="text-xs text-gray-500">{sessions.length} sessions</span>
@@ -102,14 +95,19 @@ export default function HistoryPage() {
                   }`}
                 >
                   <p className="text-sm font-medium truncate">
-                    {session.query || `Session ${session.session_id?.slice(0, 8)}`}
+                    {session.session_name
+                      ? session.session_name.length > 80
+                        ? session.session_name.slice(0, 80) + "..."
+                        : session.session_name
+                      : `Session ${session.session_id?.slice(0, 8)}`}
                   </p>
                   <div className="mt-1 flex items-center gap-2 text-xs text-gray-500">
-                    {session.layer != null && <span>Layer {session.layer}</span>}
-                    {session.execution_mode && (
-                      <span className="px-1.5 py-0.5 bg-gray-100 rounded">{session.execution_mode}</span>
+                    {session.agent_id && (
+                      <span className="px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded">{session.agent_id}</span>
                     )}
-                    {session.latency_ms && <span>{session.latency_ms}ms</span>}
+                    {session.metrics?.total_tokens && (
+                      <span>{session.metrics.total_tokens} tok</span>
+                    )}
                   </div>
                   {session.created_at && (
                     <p className="text-[10px] text-gray-400 mt-1">
@@ -126,40 +124,67 @@ export default function HistoryPage() {
                 <div className="bg-white rounded-lg border p-6">
                   <div className="flex items-center justify-between mb-4">
                     <h2 className="text-lg font-semibold">Session Details</h2>
-                    <span className="text-xs text-gray-500">{selectedSession.session_id}</span>
+                    <span className="text-xs text-gray-500 font-mono">{selectedSession.session_id?.slice(0, 12)}...</span>
                   </div>
 
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
                     <div className="p-3 bg-gray-50 rounded-lg">
-                      <p className="text-xs text-gray-500">Mode</p>
-                      <p className="text-sm font-medium">{selectedSession.execution_mode || "standard"}</p>
+                      <p className="text-xs text-gray-500">Agent</p>
+                      <p className="text-sm font-medium">{selectedSession.agent_id || "jarvis-v3"}</p>
                     </div>
                     <div className="p-3 bg-gray-50 rounded-lg">
-                      <p className="text-xs text-gray-500">Layer</p>
-                      <p className="text-sm font-medium">{selectedSession.layer ?? "—"}</p>
+                      <p className="text-xs text-gray-500">Type</p>
+                      <p className="text-sm font-medium">{selectedSession.session_type || "agent"}</p>
                     </div>
                     <div className="p-3 bg-gray-50 rounded-lg">
-                      <p className="text-xs text-gray-500">Latency</p>
-                      <p className="text-sm font-medium">{selectedSession.latency_ms ? `${selectedSession.latency_ms}ms` : "—"}</p>
+                      <p className="text-xs text-gray-500">Tokens</p>
+                      <p className="text-sm font-medium">
+                        {selectedSession.metrics?.total_tokens
+                          ? `${selectedSession.metrics.total_tokens.toLocaleString()}`
+                          : "—"}
+                      </p>
                     </div>
                     <div className="p-3 bg-gray-50 rounded-lg">
-                      <p className="text-xs text-gray-500">First Token</p>
-                      <p className="text-sm font-medium">{selectedSession.first_token_ms ? `${selectedSession.first_token_ms}ms` : "—"}</p>
+                      <p className="text-xs text-gray-500">Created</p>
+                      <p className="text-sm font-medium">
+                        {selectedSession.created_at
+                          ? new Date(selectedSession.created_at).toLocaleDateString()
+                          : "—"}
+                      </p>
                     </div>
                   </div>
 
-                  {selectedSession.query && (
+                  {selectedSession.session_name && (
                     <div className="mb-4">
-                      <h3 className="text-sm font-medium text-gray-700 mb-2">Query</h3>
-                      <p className="text-sm text-gray-600 p-3 bg-blue-50 rounded-lg">{selectedSession.query}</p>
+                      <h3 className="text-sm font-medium text-gray-700 mb-2">Session Content</h3>
+                      <div className="text-sm text-gray-600 p-3 bg-blue-50 rounded-lg max-h-80 overflow-y-auto whitespace-pre-wrap">
+                        {selectedSession.session_name}
+                      </div>
                     </div>
                   )}
 
-                  {selectedSession.response_preview && (
+                  {selectedSession.metrics && (
                     <div>
-                      <h3 className="text-sm font-medium text-gray-700 mb-2">Response Preview</h3>
-                      <div className="text-sm text-gray-600 p-3 bg-gray-50 rounded-lg max-h-64 overflow-y-auto">
-                        {selectedSession.response_preview}
+                      <h3 className="text-sm font-medium text-gray-700 mb-2">Token Usage</h3>
+                      <div className="flex gap-4">
+                        <div className="flex-1 p-3 bg-green-50 rounded-lg">
+                          <p className="text-xs text-gray-500">Input</p>
+                          <p className="text-lg font-semibold text-green-700">
+                            {selectedSession.metrics.input_tokens?.toLocaleString() || 0}
+                          </p>
+                        </div>
+                        <div className="flex-1 p-3 bg-blue-50 rounded-lg">
+                          <p className="text-xs text-gray-500">Output</p>
+                          <p className="text-lg font-semibold text-blue-700">
+                            {selectedSession.metrics.output_tokens?.toLocaleString() || 0}
+                          </p>
+                        </div>
+                        <div className="flex-1 p-3 bg-purple-50 rounded-lg">
+                          <p className="text-xs text-gray-500">Total</p>
+                          <p className="text-lg font-semibold text-purple-700">
+                            {selectedSession.metrics.total_tokens?.toLocaleString() || 0}
+                          </p>
+                        </div>
                       </div>
                     </div>
                   )}

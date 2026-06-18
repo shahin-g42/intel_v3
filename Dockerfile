@@ -33,4 +33,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD curl -f http://localhost:8000/health/live || exit 1
 
-CMD ["sh", "-c", "uv run python -m ${SERVICE_MODULE}.server"]
+CMD ["sh", "-c", "uv run uvicorn ${SERVICE_MODULE}.server:app --host 0.0.0.0 --port 8000"]

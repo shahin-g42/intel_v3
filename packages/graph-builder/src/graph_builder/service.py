@@ -22,7 +22,7 @@ from intel_core.utils.crypto import generate_id
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-HUGEGRAPH_GRAPH_NAME = "intel_v3"
+HUGEGRAPH_GRAPH_NAME = "hugegraph"  # Default graph in HugeGraph container
 FALKORDB_GRAPH_NAME = "intel_hot"
 
 
@@ -190,20 +190,16 @@ class GraphBuilderService:
         try:
             # Write vertices
             for entity in entities:
-                vertex_data = {
-                    "label": entity.kind,
-                    "properties": {
-                        "name": entity.name,
-                        "entity_id": entity.entity_id,
-                        "topic_id": entity.topic_id,
-                        "description": entity.description,
-                        "created_at": entity.created_at.isoformat(),
-                    },
-                }
                 try:
                     await self.hugegraph.create_vertex(
-                        graph=HUGEGRAPH_GRAPH_NAME,
-                        vertex=vertex_data,
+                        label=entity.kind,
+                        properties={
+                            "name": entity.name,
+                            "entity_id": entity.entity_id,
+                            "topic_id": entity.topic_id,
+                            "description": entity.description,
+                            "created_at": entity.created_at.isoformat(),
+                        },
                     )
                     count += 1
                 except Exception as e:
@@ -211,16 +207,12 @@ class GraphBuilderService:
             
             # Write edges
             for rel in relationships:
-                edge_data = {
-                    "label": rel.relationship_type,
-                    "outV": rel.source_entity_id,
-                    "inV": rel.target_entity_id,
-                    "properties": rel.properties,
-                }
                 try:
                     await self.hugegraph.create_edge(
-                        graph=HUGEGRAPH_GRAPH_NAME,
-                        edge=edge_data,
+                        source_id=rel.source_entity_id,
+                        target_id=rel.target_entity_id,
+                        label=rel.relationship_type,
+                        properties={"relationship_id": rel.relationship_id},
                     )
                     count += 1
                 except Exception as e:

@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useCallback } from "react";
-import { CopilotKit } from "@copilotkit/react-core";
 
 // ──────────────────────────────────────────────
 // Types
@@ -51,27 +50,36 @@ function parseSSEEvent(raw: string): { event: string; data: any } | null {
 
 function TextBlock({ content }: { content: string }) {
   return (
-    <div className="prose prose-sm max-w-none dark:prose-invert">
+    <div className="prose prose-sm max-w-none">
       <div dangerouslySetInnerHTML={{ __html: markdownToHtml(content) }} />
     </div>
   );
 }
 
 function SourceBlock({ data }: { data: any }) {
-  const sources = Array.isArray(data) ? data : [data];
+  // Handle both nested (data.data) and flat (data) formats
+  const sources = Array.isArray(data) ? data : (data?.data ? [data.data] : [data]);
   return (
     <div className="mt-3 space-y-2">
       {sources.map((src: any, i: number) => (
         <div key={i} className="flex items-start gap-2 p-2 bg-blue-50 rounded-lg border border-blue-100">
-          <span className="text-blue-600 text-xs font-bold px-1.5 py-0.5 bg-blue-100 rounded">
-            {src.tier || src.authority || "SRC"}
+          <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+            src.tier === 'T1' ? 'bg-green-100 text-green-700' :
+            src.tier === 'T2' ? 'bg-blue-100 text-blue-700' :
+            src.tier === 'T5' ? 'bg-gray-100 text-gray-500' :
+            'bg-yellow-100 text-yellow-700'
+          }`}>
+            {src.tier || 'SRC'}
           </span>
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium truncate">{src.title || src.source_name || "Source"}</p>
+            <p className="text-sm font-medium truncate">{src.title || src.source_name || 'Source'}</p>
             {src.url && (
               <a href={src.url} target="_blank" rel="noopener" className="text-xs text-blue-500 hover:underline truncate block">
-                {src.url}
+                {src.domain || src.url}
               </a>
+            )}
+            {src.snippet && (
+              <p className="text-xs text-gray-500 mt-1 line-clamp-2">{src.snippet}</p>
             )}
           </div>
         </div>
@@ -126,7 +134,7 @@ function MetricsBar({ latencyMs, firstTokenMs, layer }: { latencyMs?: number; fi
 }
 
 // ──────────────────────────────────────────────
-// Markdown helper (basic)
+// Markdown helper
 // ──────────────────────────────────────────────
 
 function markdownToHtml(md: string): string {
@@ -136,6 +144,9 @@ function markdownToHtml(md: string): string {
     .replace(/# (.*)/g, "<h1>$1</h1>")
     .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
     .replace(/\*(.*?)\*/g, "<em>$1</em>")
+    // Handle [[Source N]] and [Source N] citation formats
+    .replace(/\[\[Source (\d+)\]\]/g, '<sup class="text-blue-600 font-semibold cursor-pointer hover:text-blue-800">[$1]</sup>')
+    .replace(/\[Source (\d+)\]/g, '<sup class="text-blue-600 font-semibold cursor-pointer hover:text-blue-800">[$1]</sup>')
     .replace(/\[Source: (.*?)\]/g, '<span class="text-blue-600 text-xs">[Source: $1]</span>')
     .replace(/\n- /g, "\n<li>")
     .replace(/\n/g, "<br/>");
@@ -152,6 +163,8 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [streamingText, setStreamingText] = useState("");
+  const [thinkingStep, setThinkingStep] = useState("");
+  const [selectedMode, setSelectedMode] = useState("standard");
   const chatEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -195,12 +208,12 @@ export default function ChatPage() {
       const response = await fetch(`${API_BASE}/api/v3/jarvis/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, mode: "standard" }),
+        body: JSON.stringify({ query, mode: selectedMode }),
         signal: abortRef.current.signal,
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
 
       const reader = response.body?.getReader();
@@ -228,9 +241,13 @@ export default function ChatPage() {
           if (event === "text_delta" && data?.content) {
             fullText += data.content;
             setStreamingText(fullText);
+            setThinkingStep("");
           } else if (event === "text" && data?.content) {
             fullText = data.content;
             setStreamingText(fullText);
+            setThinkingStep("");
+          } else if (event === "thinking") {
+            setThinkingStep(data?.step || data?.status || "");
           } else if (event === "block") {
             const blockType = data?.type;
             const blockData = data?.data || data;
@@ -239,6 +256,9 @@ export default function ChatPage() {
             if (blockType === "text" && blockData?.content) {
               fullText = blockData.content;
               setStreamingText(fullText);
+              setThinkingStep("");
+            } else if (blockType === "source") {
+              // Sources arrive before text — keep thinking step visible
             }
           } else if (event === "done") {
             assistantMsg.latencyMs = data?.latency_ms;
@@ -254,9 +274,10 @@ export default function ChatPage() {
         prev.map((m) => (m.id === assistantMsg.id ? { ...assistantMsg } : m))
       );
       setStreamingText("");
+      setThinkingStep("");
     } catch (err: any) {
       if (err.name !== "AbortError") {
-        assistantMsg.assembledText = `Error: ${err.message}`;
+        assistantMsg.assembledText = `⚠️ Error: ${err.message}. Make sure the backend is running on ${API_BASE}`;
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantMsg.id ? { ...assistantMsg } : m))
         );
@@ -275,134 +296,152 @@ export default function ChatPage() {
   };
 
   return (
-    <CopilotKit runtimeUrl={`${API_BASE}/agents/jarvis-v3/runs`}>
-      <div className="flex flex-col h-screen bg-white">
-        {/* Header */}
-        <header className="flex items-center justify-between px-6 py-3 border-b bg-gray-50">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-sm">
-              J
-            </div>
-            <div>
-              <h1 className="text-lg font-semibold">Jarvis</h1>
-              <p className="text-xs text-gray-500">Intel V3 Super Intelligence</p>
-            </div>
+    <div className="flex flex-col h-screen bg-white">
+      {/* Header */}
+      <header className="flex items-center justify-between px-6 py-3 border-b bg-gray-50">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-sm">
+            J
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs px-2 py-1 bg-green-100 text-green-700 rounded-full">
-              AG-UI + MCP + A2A
-            </span>
-          </div>
-        </header>
-
-        {/* Messages */}
-        <div className="flex-1 overflow-y-auto px-6 py-4">
-          <div className="max-w-3xl mx-auto space-y-6">
-            {messages.length === 0 && (
-              <div className="text-center mt-20">
-                <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-blue-100 flex items-center justify-center">
-                  <span className="text-3xl">🧠</span>
-                </div>
-                <h2 className="text-xl font-semibold text-gray-800">Ask Jarvis Anything</h2>
-                <p className="text-gray-500 mt-2 max-w-md mx-auto">
-                  Evidence-grounded intelligence with 4-layer speed architecture.
-                  Powered by AG-UI streaming, dual-graph GraphRAG, and self-evolving reasoning.
-                </p>
-                <div className="mt-6 flex flex-wrap justify-center gap-2">
-                  {["Latest nuclear energy trends", "Compare fusion reactor designs", "Geopolitical risk analysis"].map((q) => (
-                    <button
-                      key={q}
-                      onClick={() => { setInput(q); }}
-                      className="text-xs px-3 py-2 bg-gray-100 rounded-lg text-gray-700 hover:bg-gray-200 transition"
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {messages.map((msg) => (
-              <div key={msg.id} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
-                <div className={`max-w-[85%] ${msg.role === "user" ? "bg-blue-600 text-white rounded-2xl rounded-br-sm px-4 py-3" : ""}`}>
-                  {msg.role === "user" ? (
-                    <p className="text-sm">{msg.query}</p>
-                  ) : (
-                    <div>
-                      {msg.assembledText && <TextBlock content={msg.assembledText} />}
-                      {msg.blocks.filter((b) => b.type === "source").map((b) => (
-                        <SourceBlock key={b.id} data={b.data} />
-                      ))}
-                      {msg.blocks.filter((b) => b.type === "suggestion").map((b) => (
-                        <SuggestionBlock key={b.id} data={b.data} />
-                      ))}
-                      {msg.blocks.filter((b) => b.type === "research").map((b) => (
-                        <ResearchBlock key={b.id} data={b.data} />
-                      ))}
-                      <MetricsBar latencyMs={msg.latencyMs} firstTokenMs={msg.firstTokenMs} layer={msg.layer} />
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-
-            {/* Streaming indicator */}
-            {isLoading && streamingText && (
-              <div className="flex justify-start">
-                <div className="max-w-[85%]">
-                  <TextBlock content={streamingText} />
-                  <span className="inline-block w-2 h-4 bg-blue-600 animate-pulse ml-1" />
-                </div>
-              </div>
-            )}
-            {isLoading && !streamingText && (
-              <div className="flex justify-start">
-                <div className="flex items-center gap-2 text-gray-400 text-sm">
-                  <div className="flex gap-1">
-                    <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
-                    <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "150ms" }} />
-                    <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "300ms" }} />
-                  </div>
-                  Jarvis is thinking...
-                </div>
-              </div>
-            )}
-
-            <div ref={chatEndRef} />
+          <div>
+            <h1 className="text-lg font-semibold">Jarvis</h1>
+            <p className="text-xs text-gray-500">Intel V3 Super Intelligence</p>
           </div>
         </div>
+        <div className="flex items-center gap-3">
+          <select
+            value={selectedMode}
+            onChange={(e) => setSelectedMode(e.target.value)}
+            className="text-xs border rounded-lg px-2 py-1 bg-white text-gray-700"
+          >
+            <option value="flash">Flash (&lt;50ms)</option>
+            <option value="standard">Standard (2-4s)</option>
+            <option value="pro">Pro (8-15s)</option>
+            <option value="ultra">Ultra (10-25s)</option>
+          </select>
+          <span className="text-xs px-2 py-1 bg-green-100 text-green-700 rounded-full">
+            SSE Streaming
+          </span>
+        </div>
+      </header>
 
-        {/* Input */}
-        <div className="border-t bg-gray-50 px-6 py-4">
-          <div className="max-w-3xl mx-auto flex gap-3">
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Ask Jarvis about any topic..."
-              className="flex-1 px-4 py-3 border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
-              disabled={isLoading}
-            />
-            <button
-              onClick={sendMessage}
-              disabled={isLoading || !input.trim()}
-              className="px-6 py-3 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
-            >
-              {isLoading ? "..." : "Send"}
-            </button>
-          </div>
-          <div className="max-w-3xl mx-auto mt-2 flex items-center justify-between">
-            <div className="flex gap-3 text-xs text-gray-400">
-              <a href="/evidence" className="hover:text-blue-500">Evidence Packs</a>
-              <a href="/history" className="hover:text-blue-500">History</a>
+      {/* Messages */}
+      <div className="flex-1 overflow-y-auto px-6 py-4">
+        <div className="max-w-3xl mx-auto space-y-6">
+          {messages.length === 0 && (
+            <div className="text-center mt-20">
+              <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-blue-100 flex items-center justify-center">
+                <span className="text-3xl">🧠</span>
+              </div>
+              <h2 className="text-xl font-semibold text-gray-800">Ask Jarvis Anything</h2>
+              <p className="text-gray-500 mt-2 max-w-md mx-auto">
+                Evidence-grounded intelligence with 4-layer speed architecture.
+                Powered by SSE streaming, dual-graph GraphRAG, and self-evolving reasoning.
+              </p>
+              <div className="mt-6 flex flex-wrap justify-center gap-2">
+                {[
+                  "Latest nuclear energy trends",
+                  "Compare fusion reactor designs",
+                  "Geopolitical risk analysis",
+                ].map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => setInput(q)}
+                    className="text-xs px-3 py-2 bg-gray-100 rounded-lg text-gray-700 hover:bg-gray-200 transition"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
             </div>
-            <span className="text-xs text-gray-400">
-              Layer 0-3 speed architecture • Streaming via AG-UI
-            </span>
-          </div>
+          )}
+
+          {messages.map((msg) => (
+            <div key={msg.id} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
+              <div className={`max-w-[85%] ${msg.role === "user" ? "bg-blue-600 text-white rounded-2xl rounded-br-sm px-4 py-3" : ""}`}>
+                {msg.role === "user" ? (
+                  <p className="text-sm">{msg.query}</p>
+                ) : (
+                  <div>
+                    {/* Source blocks first (citations for the text below) */}
+                    {msg.blocks.filter((b) => b.type === "source").length > 0 && (
+                      <div className="mb-3">
+                        <p className="text-xs text-gray-500 font-medium mb-1">Sources ({msg.blocks.filter((b) => b.type === "source").length})</p>
+                        {msg.blocks.filter((b) => b.type === "source").map((b) => (
+                          <SourceBlock key={b.id} data={b} />
+                        ))}
+                      </div>
+                    )}
+                    {msg.assembledText && <TextBlock content={msg.assembledText} />}
+                    {msg.blocks.filter((b) => b.type === "suggestion").map((b) => (
+                      <SuggestionBlock key={b.id} data={b.data} />
+                    ))}
+                    {msg.blocks.filter((b) => b.type === "research").map((b) => (
+                      <ResearchBlock key={b.id} data={b.data} />
+                    ))}
+                    <MetricsBar latencyMs={msg.latencyMs} firstTokenMs={msg.firstTokenMs} layer={msg.layer} />
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {/* Streaming indicator */}
+          {isLoading && streamingText && (
+            <div className="flex justify-start">
+              <div className="max-w-[85%]">
+                <TextBlock content={streamingText} />
+                <span className="inline-block w-2 h-4 bg-blue-600 animate-pulse ml-1" />
+              </div>
+            </div>
+          )}
+          {isLoading && !streamingText && (
+            <div className="flex justify-start">
+              <div className="flex items-center gap-2 text-gray-400 text-sm">
+                <div className="flex gap-1">
+                  <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
+                  <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "150ms" }} />
+                  <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "300ms" }} />
+                </div>
+                {thinkingStep || "Jarvis is thinking..."}
+              </div>
+            </div>
+          )}
+
+          <div ref={chatEndRef} />
         </div>
       </div>
-    </CopilotKit>
+
+      {/* Input */}
+      <div className="border-t bg-gray-50 px-6 py-4">
+        <div className="max-w-3xl mx-auto flex gap-3">
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Ask Jarvis about any topic..."
+            className="flex-1 px-4 py-3 border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+            disabled={isLoading}
+          />
+          <button
+            onClick={sendMessage}
+            disabled={isLoading || !input.trim()}
+            className="px-6 py-3 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
+          >
+            {isLoading ? "..." : "Send"}
+          </button>
+        </div>
+        <div className="max-w-3xl mx-auto mt-2 flex items-center justify-between">
+          <div className="flex gap-3 text-xs text-gray-400">
+            <a href="/evidence" className="hover:text-blue-500">Evidence Packs</a>
+            <a href="/history" className="hover:text-blue-500">History</a>
+          </div>
+          <span className="text-xs text-gray-400">
+            Layer 0-3 speed architecture • SSE Streaming
+          </span>
+        </div>
+      </div>
+    </div>
   );
 }

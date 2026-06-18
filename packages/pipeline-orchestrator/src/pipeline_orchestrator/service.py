@@ -49,7 +49,7 @@ class PipelineOrchestratorService:
         self.kafka = kafka_producer
         self.db = mongo_client["intel_v3"]
         self.pipeline_collection = self.db["pipeline_runs"]
-        self.topics_collection = self.db["topics"]
+        self.topics_collection = self.db["intel_v3.topics"]
         self.hotinsights_collection = self.db["hotinsights"]
 
     async def consume_pipeline_events(self):
