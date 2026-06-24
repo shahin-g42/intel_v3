@@ -12,6 +12,7 @@ dependencies = [
     "celery>=5.5.0",
     "fastmcp>=2.0.0",
     "a2a-sdk>=0.2.0",
+    "ddgs>=1.0.0",
 ]
 
 [build-system]

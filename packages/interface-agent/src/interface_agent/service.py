@@ -234,19 +234,26 @@ class JarvisService:
             for store_name in ["hugegraph", "falkordb"]:
                 graph_result = result_map.get(store_name, {})
                 if isinstance(graph_result, dict) and graph_result.get("entities"):
-                    for ent in graph_result["entities"][:3]:
+                    for ent in graph_result["entities"][:5]:
                         if isinstance(ent, dict):
                             name = ent.get("name", ent.get("properties", {}).get("name", ""))
-                            content = ent.get("content", ent.get("properties", {}).get("content", ""))[:200]
-                            if name:
+                            content = ent.get("content", ent.get("properties", {}).get("content", ""))
+                            if isinstance(content, list):
+                                content = content[0] if content else ""
+                            content = str(content)[:200]
+                            # Skip chunk-ID names; use content as the primary display
+                            is_descriptive = name and not str(name).startswith("chunk_")
+                            if is_descriptive and content:
                                 context_parts.append(f"- **{name}**: {content}")
+                            elif content:
+                                context_parts.append(f"- {content}")
 
             vector = result_map.get("vector", {})
             if isinstance(vector, dict) and vector.get("hits"):
-                for hit in vector["hits"][:3]:
+                for hit in vector["hits"][:5]:
                     payload = hit.get("payload", {})
-                    content = payload.get("content", "")[:300]
-                    source = payload.get("source_name", payload.get("source_url", ""))
+                    content = payload.get("content", payload.get("content_preview", ""))[:300]
+                    source = payload.get("source_title", payload.get("source_name", payload.get("source_url", "")))
                     if content:
                         context_parts.append(f"- [Score: {hit.get('score', 0):.2f}] {content} [Source: {source}]")
 

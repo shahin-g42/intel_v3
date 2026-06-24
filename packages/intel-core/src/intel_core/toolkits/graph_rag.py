@@ -116,6 +116,21 @@ class GraphRAGToolkit(Toolkit):
             logger.warning("graph_search.failed", store=store, error=str(e))
             return {"entities": [], "relationships": [], "error": str(e)}
 
+    @staticmethod
+    def _extract_search_keyword(query: str) -> str:
+        """Extract the best single keyword for HugeGraph .contains() search.
+
+        HugeGraph Gremlin filter uses Java String.contains() which requires exact
+        substring match. Multi-word queries fail because no content has the full
+        phrase. Pick the longest word >= 4 chars for best selectivity.
+        """
+        import re
+        words = re.findall(r"[a-z]{3,}", query.lower())
+        if not words:
+            return query.lower().split()[0] if query else ""
+        # Pick the longest word (most selective for .contains())
+        return max(words, key=len)
+
     async def _hugegraph_search(
         self, query: str, entity_types: list[str] | None, limit: int
     ) -> dict[str, Any]:
@@ -128,21 +143,33 @@ class GraphRAGToolkit(Toolkit):
             types_str = ",".join(f"'{t}'" for t in entity_types)
             type_filter = f".has('kind', P.within({types_str}))"
 
-        # HugeGraph 1.3.0 doesn't support P.containing or TextP.containing
-        # Use Groovy filter for text matching on name or content properties
-        safe_query = query.replace("'", "\\'").lower()
+        # HugeGraph 1.3.0: .contains() is exact substring match.
+        # Extract best single keyword to avoid zero-match on multi-word queries.
+        keyword = self._extract_search_keyword(query)
+        safe_keyword = keyword.replace("'", "\\'")
+
         gremlin = (
             f"g.V(){type_filter}"
             f".filter {{"
-            f"(it.get().values('name').hasNext() && it.get().values('name').next().toLowerCase().contains('{safe_query}')) || "
-            f"(it.get().values('content').hasNext() && it.get().values('content').next().toLowerCase().contains('{safe_query}'))"
+            f"it.get().values('content').hasNext() && "
+            f"it.get().values('content').next().toLowerCase().contains('{safe_keyword}')"
             f"}}"
             f".limit({limit})"
             f".valueMap(true)"
         )
         result = await client.gremlin(gremlin)
         entities = result.get("data", [])
-        return {"entities": entities, "relationships": [], "store": "hugegraph"}
+        # Unwrap HugeGraph list-valued properties (Gremlin returns arrays)
+        normalized = []
+        for ent in entities:
+            flat = {}
+            for k, v in ent.items():
+                if isinstance(v, list) and len(v) == 1:
+                    flat[k] = v[0]
+                else:
+                    flat[k] = v
+            normalized.append(flat)
+        return {"entities": normalized, "relationships": [], "store": "hugegraph"}
 
     async def _falkordb_search(
         self, query: str, entity_types: list[str] | None, limit: int

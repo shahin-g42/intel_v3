@@ -1,6 +1,6 @@
 ARG SERVICE_MODULE=intel_core
 
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -8,11 +8,18 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# Install system deps + CA certificates
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl build-essential ca-certificates && \
-    rm -rf /var/lib/apt/lists/* && \
-    update-ca-certificates
+# Install system deps + CA certificates (gcc needed for some Python C extensions)
+RUN apt-get update && apt-get install -y --no-install-recommends --fix-missing \
+    curl ca-certificates gcc libc6-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+# Copy corporate CA certificates for HTTPS behind corporate firewalls
+COPY deployment/certs/*.crt /usr/local/share/ca-certificates/
+RUN update-ca-certificates
+
+# Ensure Python uses the system CA bundle
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
